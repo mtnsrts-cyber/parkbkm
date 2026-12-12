@@ -13,6 +13,7 @@ $this->params['breadcrumbs'][] = 'Güncelle';
     <div class="user-form">
 
         <?php $form = ActiveForm::begin(); ?>
+        <?= Html::hiddenInput('accountVersion', $model->getAccountVersion()) ?>
 
         <?= $form->field($model, 'username')->textInput(['maxlength' => true]) ?>
 
@@ -22,11 +23,7 @@ $this->params['breadcrumbs'][] = 'Güncelle';
         
         <small>Şifreyi değiştirmek istemiyorsanız boş bırakın.</small>
 
-        <?= $form->field($model, 'role')->dropDownList([
-            'admin' => 'Admin',
-            'editor' => 'Editor',
-            'user' => 'User',
-        ]) ?>
+        <?= $form->field($model, 'role')->dropDownList($roles) ?>
 
         <div class="form-group">
             <?= Html::submitButton('Kaydet', ['class' => 'btn btn-success']) ?>

@@ -85,8 +85,7 @@ $navItems = [
     ['label' => 'Enerji İzleme', 'url' => ['/site/energy']],
     ];
 
-// Add admin menu if user is admin
-if (Yii::$app->user->identity && Yii::$app->user->identity->role === 'admin') {
+if (!Yii::$app->user->isGuest && Yii::$app->user->identity->canManageUsers()) {
     $navItems[] = ['label' => 'Kullanıcılar', 'url' => ['/user']];
 }
 

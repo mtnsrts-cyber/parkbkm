@@ -3,6 +3,9 @@ use yii\helpers\Html;
 use yii\grid\GridView;
 
 $this->title = 'Kullanıcılar';
+$canManage = function ($model) {
+    return Yii::$app->user->identity->canManageAccount($model);
+};
 ?>
 
 <h1><?= Html::encode($this->title) ?></h1>
@@ -22,7 +25,13 @@ $this->title = 'Kullanıcılar';
         'role',
         'status',
         'gorev',
-        ['class' => 'yii\grid\ActionColumn'],
+        [
+            'class' => 'yii\grid\ActionColumn',
+            'visibleButtons' => [
+                'update' => $canManage,
+                'delete' => $canManage,
+            ],
+        ],
     ],
 ]); ?>
 
