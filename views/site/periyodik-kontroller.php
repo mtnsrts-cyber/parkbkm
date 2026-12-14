@@ -22,12 +22,9 @@ $renderRaporLink = static function ($model): string {
         return '';
     }
 
-    $base = preg_match('/(\d{6}\.\d{4}\.\d+)/', $raporNo, $m) ? $m[1] : $raporNo;
-    $fileName = $base . '.pdf';
-    $filePath = Yii::getAlias('@webroot/uploads/periyodik-raporlar/' . $fileName);
-
-    if (file_exists($filePath)) {
-        return Html::a(Html::encode($raporNo), Yii::getAlias('@web/uploads/periyodik-raporlar/' . $fileName), [
+    $route = \app\helpers\PeriyodikRapor::route($raporNo);
+    if ($route !== null) {
+        return Html::a(Html::encode($raporNo), $route, [
             'target' => '_blank',
             'title' => 'PDF raporu aç',
             'data-pjax' => 0,
@@ -171,7 +168,8 @@ $renderKalanSure = static function ($model): string {
                         <?= Html::submitButton('İçe Aktar', ['class' => 'btn btn-primary']) ?>
                     </div>
                     <div class="col-12 small text-muted">
-                        Zorunlu başlıklar: Ekipman Kodu/Kodu ve Cihaz Adı. Rapor No doluysa aynı ekipman kodu + rapor no kaydı güncellenir.
+                        LS-02-02-900 takip listesini doğrudan seçebilirsiniz. Excel’de yalnızca en sağdaki sekme okunur.
+                        Ekipman kodu (SİMKAL KODU/SERİ NO) ve cihaz adı zorunludur.
                     </div>
                 <?= Html::endForm() ?>
 
@@ -179,14 +177,26 @@ $renderKalanSure = static function ($model): string {
 
                 <?= Html::beginForm(['site/periyodik-rapor-upload'], 'post', ['enctype' => 'multipart/form-data', 'data-pjax' => 0, 'class' => 'row g-2 align-items-end']) ?>
                     <div class="col-md-6">
-                        <label class="form-label mb-1" for="periyodik_raporlar">Toplu periyodik rapor PDF yükle</label>
+                        <label class="form-label mb-1" for="periyodik_raporlar">Periyodik raporlar (PDF)</label>
                         <input type="file" id="periyodik_raporlar" name="periyodik_raporlar[]" class="form-control" accept=".pdf,application/pdf" multiple required>
+                    </div>
+                    <div class="col-md-4">
+                        <label for="periyodik_rapor_no" class="form-label mb-1">Rapor no (tek PDF için isteğe bağlı)</label>
+                        <input type="text" id="periyodik_rapor_no" name="rapor_no" class="form-control" maxlength="100" placeholder="Boşsa dosya adı kullanılır">
                     </div>
                     <div class="col-md-auto">
                         <?= Html::submitButton('PDF Yükle', ['class' => 'btn btn-warning']) ?>
                     </div>
+                    <div class="col-12">
+                        <label class="form-check-label">
+                            <input type="checkbox" class="form-check-input me-1" name="rapor_yenile" value="1">
+                            Aynı rapor numarasına ait mevcut PDF’leri yenileriyle değiştir
+                        </label>
+                    </div>
                     <div class="col-12 small text-muted">
-                        Dosya adı rapor no olmalıdır. Örnek: <code>260504.1916.174.pdf</code>. Aynı isimli dosya varsa yenisiyle değiştirilir.
+                        Toplu yüklemede her dosyanın adı rapor numarası olmalı. Örnek: <code>R.ALT.26.0326.pdf</code>.
+                        Tek PDF için dosya adını değiştirmeden listedeki rapor numarasını girebilirsiniz.
+                        Varsayılan olarak mevcut PDF’ler korunur.<br>
                         Sunucu limiti: toplam <code><?= Html::encode((string)ini_get('post_max_size')) ?></code>, tek dosya <code><?= Html::encode((string)ini_get('upload_max_filesize')) ?></code>, en fazla <code><?= Html::encode((string)ini_get('max_file_uploads')) ?></code> dosya.
                     </div>
                     <div class="col-12 small text-warning" id="periyodik-rapor-upload-warning" style="display:none;"></div>
@@ -359,6 +369,8 @@ $renderKalanSure = static function ($model): string {
     if (raporInput && raporWarning && raporSummary) {
         raporInput.addEventListener('change', function () {
             var files = Array.prototype.slice.call(this.files || []);
+            var raporNo = document.getElementById('periyodik_rapor_no');
+            raporNo.disabled = files.length > 1;
             var total = files.reduce(function (sum, file) { return sum + file.size; }, 0);
             var totalMb = total / 1024 / 1024;
             var postMaxMb = postMaxBytes / 1024 / 1024;

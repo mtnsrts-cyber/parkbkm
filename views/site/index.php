@@ -388,11 +388,12 @@ if ($canTopluBakimIsle) {
                     },
                 ],
                 [
-                    'label' => 'Ekipman / Tanım',
+                    'label' => 'Ekipman Kodu / Tanım',
                     'format' => 'raw',
                     'value' => function ($item) {
                         $ekipmanLink = Html::a(
-                            Html::encode($item['tanimi']),
+                            Html::tag('span', Html::encode($item['ekipman_id']), ['class' => 'text-warning me-2'])
+                                . ' ' . Html::encode($item['tanimi']),
                             ['/ekipman/view', 'id' => $item['ekipman_id']],
                             ['class' => 'ekipman-tanim-link', 'title' => 'Ekipman detayını aç']
                         );

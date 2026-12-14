@@ -593,17 +593,8 @@ $beslemeKonumMarkersJson = json_encode($beslemeKonumMarkers, JSON_UNESCAPED_UNIC
                                 if ($raporNo === '') {
                                     return '';
                                 }
-                                if (preg_match('/(\d{6}\.\d{4}\.\d+)/', $raporNo, $m)) {
-                                    $base = $m[1];
-                                } else {
-                                    $base = $raporNo;
-                                }
-
-                                $fileName = $base . '.pdf';
-                                $filePath = Yii::getAlias('@webroot/uploads/periyodik-raporlar/' . $fileName);
-
-                                if (file_exists($filePath)) {
-                                    $url = Yii::getAlias('@web/uploads/periyodik-raporlar/' . $fileName);
+                                $url = \app\helpers\PeriyodikRapor::route($raporNo);
+                                if ($url !== null) {
                                     return Html::a(Html::encode($raporNo), $url, [
                                         'target' => '_blank',
                                         'data-pjax' => 0,
@@ -680,18 +671,9 @@ $beslemeKonumMarkersJson = json_encode($beslemeKonumMarkers, JSON_UNESCAPED_UNIC
                             // Rapor linki
                             $raporNo = trim((string)($pk->rapor_no ?? ''));
                             $raporHtml = Html::encode($raporNo);
-                            if ($raporNo !== '') {
-                                if (preg_match('/(\d{6}\.\d{4}\.\d+)/', $raporNo, $m)) {
-                                    $base = $m[1];
-                                } else {
-                                    $base = $raporNo;
-                                }
-                                $fileName = $base . '.pdf';
-                                $fPath = Yii::getAlias('@webroot/uploads/periyodik-raporlar/' . $fileName);
-                                if (file_exists($fPath)) {
-                                    $fUrl = Yii::getAlias('@web/uploads/periyodik-raporlar/' . $fileName);
-                                    $raporHtml = Html::a(Html::encode($raporNo), $fUrl, ['target' => '_blank', 'data-pjax' => 0, 'class' => 'text-info']);
-                                }
+                            $fUrl = \app\helpers\PeriyodikRapor::route($raporNo);
+                            if ($fUrl !== null) {
+                                $raporHtml = Html::a(Html::encode($raporNo), $fUrl, ['target' => '_blank', 'data-pjax' => 0, 'class' => 'text-info']);
                             }
                         ?>
                         <div class="card mb-2 bg-dark <?= $pkBorder ?> card-expand" data-target="<?= $pkUid ?>" style="cursor:pointer;">

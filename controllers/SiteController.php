@@ -442,17 +442,13 @@ public function actionPeriyodikKontroller()
 
 public function actionRapor($file)
 {
-    // Sadece beklenen formatta dosya adlarına izin ver (güvenlik için)
-    if (!preg_match('/^\d{6}\.\d{4}\.\d+\.pdf$/', $file)) {
-        throw new NotFoundHttpException('Geçersiz dosya adı.');
-    }
-
-    $path = Yii::getAlias('@webroot/uploads/periyodik-raporlar/' . $file);
-    if (!is_file($path)) {
+    $path = is_string($file) ? \app\helpers\PeriyodikRapor::path($file) : null;
+    if ($path === null || !\app\helpers\PeriyodikRapor::isPdf($path)) {
         throw new NotFoundHttpException('Rapor dosyası bulunamadı.');
     }
 
-    return Yii::$app->response->sendFile($path, $file, ['inline' => true]);
+    Yii::$app->response->headers->set('X-Content-Type-Options', 'nosniff');
+    return Yii::$app->response->sendFile($path, $file, ['inline' => true, 'mimeType' => 'application/pdf']);
 }
 
 public function actionPeriyodikKontrolImport()
@@ -469,84 +465,111 @@ public function actionPeriyodikKontrolImport()
         return $this->redirect(['periyodik-kontroller']);
     }
 
-    $transaction = Yii::$app->db->beginTransaction();
+    $transaction = null;
     try {
-        if ($extension === 'csv') {
-            $reader = IOFactory::createReader('Csv');
-            $reader->setDelimiter($this->detectCsvDelimiter($file->tempName));
-            $reader->setInputEncoding('UTF-8');
-            $spreadsheet = $reader->load($file->tempName);
-        } else {
-            $spreadsheet = IOFactory::load($file->tempName);
+        if ($file->hasError) {
+            throw new \DomainException('Dosya yüklenemedi. Dosya boyutunu kontrol ediniz.');
         }
-        $sheet = $spreadsheet->getActiveSheet();
-        $highestRow = $sheet->getHighestDataRow();
-        $highestColumn = $sheet->getHighestDataColumn();
-        $rows = $sheet->rangeToArray('A1:' . $highestColumn . $highestRow, null, true, true, true);
-
-        if (count($rows) < 2) {
-            throw new \RuntimeException('Dosyada başlık ve veri satırı bulunamadı.');
-        }
-
-        $headerRowNumber = $this->findPeriyodikHeaderRow($rows);
-        if ($headerRowNumber === null) {
-            throw new \RuntimeException('Başlık satırı bulunamadı. En az Ekipman Kodu/Kodu ve Cihaz Adı başlıkları olmalı.');
-        }
-
-        $columnMap = $this->buildPeriyodikColumnMap($rows[$headerRowNumber]);
-        if (empty($columnMap['ekipman_id']) || empty($columnMap['cihaz_adi'])) {
-            throw new \RuntimeException('Zorunlu başlıklar eksik: Ekipman Kodu/Kodu ve Cihaz Adı.');
-        }
-
+        $spreadsheet = $this->loadPeriyodikImport($file->tempName, $extension);
+        $sheet = $spreadsheet->getSheet(0);
+        $sheetName = \yii\helpers\Html::encode($sheet->getTitle());
         $created = 0;
         $updated = 0;
+        $unchanged = 0;
         $skipped = 0;
+        $isLsTemplate = false;
+        $withoutReportOrDates = 0;
         $errors = [];
-
-        for ($rowNumber = $headerRowNumber + 1; $rowNumber <= $highestRow; $rowNumber++) {
-            $row = $rows[$rowNumber] ?? [];
-            if ($this->isSpreadsheetRowEmpty($row)) {
+        $rows = [];
+        $columns = null;
+        foreach ($sheet->getRowIterator() as $rowNumber => $row) {
+            if ($columns === null) {
+                $labels = [];
+                foreach ($row->getCellIterator('A', null, true) as $column => $cell) {
+                    $labels[$column] = $cell->isFormula() ? $cell->getOldCalculatedValue() : $cell->getValue();
+                    if ($this->normalizePeriyodikImportHeader((string)$labels[$column]) === 'ls 02 02 900') {
+                        $isLsTemplate = true;
+                    }
+                }
+                $map = $this->buildPeriyodikColumnMap($labels);
+                if (isset($map['ekipman_id'], $map['cihaz_adi'])) {
+                    $columns = array_flip($map);
+                }
                 continue;
             }
-
-            $data = [];
-            foreach ($columnMap as $attribute => $column) {
-                $data[$attribute] = trim((string)($row[$column] ?? ''));
-            }
-
-            if (($data['ekipman_id'] ?? '') === '' || ($data['cihaz_adi'] ?? '') === '') {
+            try {
+                $data = $this->readPeriyodikImportRow($row, $columns);
+                if ($data !== null) {
+                    if ($isLsTemplate && !isset($data['rapor_no']) && !isset($data['son_kontrol_tarihi'])
+                        && !isset($data['gelecek_kontrol_tarihi'])) {
+                        $withoutReportOrDates++;
+                        continue;
+                    }
+                    $rows[$rowNumber] = $data;
+                }
+            } catch (\DomainException $e) {
                 $skipped++;
-                $errors[] = $rowNumber . '. satır atlandı: Ekipman kodu veya cihaz adı boş.';
-                continue;
-            }
-
-            $data['son_kontrol_tarihi'] = $this->normalizePeriyodikImportDate($this->getSpreadsheetCellValue($row, $columnMap, 'son_kontrol_tarihi'));
-            $data['gelecek_kontrol_tarihi'] = $this->normalizePeriyodikImportDate($this->getSpreadsheetCellValue($row, $columnMap, 'gelecek_kontrol_tarihi'));
-            $data['adet'] = isset($data['adet']) && $data['adet'] !== '' ? (int)$data['adet'] : null;
-
-            foreach (['periyodik_kontrol_gerektirir', 'periyodik_kontrol_gerektirmez'] as $booleanAttribute) {
-                if (array_key_exists($booleanAttribute, $data)) {
-                    $data[$booleanAttribute] = $this->parsePeriyodikImportBoolean($data[$booleanAttribute]);
+                if (count($errors) < 5) {
+                    $errors[] = "{$rowNumber}. satır: " . $e->getMessage();
                 }
             }
+        }
+        $spreadsheet->disconnectWorksheets();
+        if ($columns === null) {
+            throw new \DomainException('Son sekmede Cihaz Adı ve Ekipman Kodu veya SİMKAL KODU/SERİ NO başlıkları bulunamadı.');
+        }
+        $excluded = $isLsTemplate ? " Raporsuz ve tarihsiz: {$withoutReportOrDates}." : '';
+        if (!$rows) {
+            throw new \DomainException('Aktarılabilir veri bulunamadı.' . $excluded . ' ' . implode(' ', $errors));
+        }
 
-            $model = $this->findExistingPeriyodikKontrol($data) ?: new PeriyodikKontrol();
+        $transaction = Yii::$app->db->beginTransaction();
+        $existing = [];
+        foreach (array_chunk(array_unique(array_column($rows, 'ekipman_id')), 500) as $codes) {
+            foreach (PeriyodikKontrol::find()->where(['ekipman_id' => $codes])->orderBy(['id' => SORT_ASC])->all() as $record) {
+                $existing[$this->periyodikImportKey($record->attributes)][$record->son_kontrol_tarihi ?? ''] = $record;
+            }
+        }
+        foreach ($rows as $rowNumber => $data) {
+            $key = $this->periyodikImportKey($data);
+            // Aynı rapor farklı kontrol dönemlerinde kullanılmışsa eski dönemi koru.
+            $period = $data['son_kontrol_tarihi'] ?? '';
+            $matches = $existing[$key] ?? [];
+            $model = $matches[$period] ?? null;
+            if (!$model && count($matches) === 1 && ($period === '' || isset($matches['']))) {
+                $model = reset($matches);
+            }
+            if (!$model && $period === '' && count($matches) > 1) {
+                $skipped++;
+                if (count($errors) < 5) {
+                    $errors[] = "{$rowNumber}. satır: Aynı raporun birden fazla kontrol dönemi var.";
+                }
+                continue;
+            }
+            $model ??= new PeriyodikKontrol();
+            $previousPeriod = $model->son_kontrol_tarihi ?? '';
             $isNew = $model->isNewRecord;
             foreach ($data as $attribute => $value) {
-                if ($model->hasAttribute($attribute)) {
-                    $model->$attribute = $value === '' ? null : $value;
+                if ($model->hasAttribute($attribute) && (string)$model->$attribute !== (string)$value) {
+                    $model->$attribute = $value;
                 }
             }
-
-            if (!$model->save()) {
-                $skipped++;
-                $message = implode(' | ', array_map(static function ($items) {
-                    return implode(', ', $items);
-                }, $model->getErrors()));
-                $errors[] = $rowNumber . '. satır kaydedilemedi: ' . $message;
+            if (!$isNew && !$model->getDirtyAttributes()) {
+                $unchanged++;
                 continue;
             }
-
+            if (!$model->save()) {
+                $skipped++;
+                if (count($errors) < 5) {
+                    $errors[] = "{$rowNumber}. satır: " . implode(' | ', $model->getFirstErrors());
+                }
+                $model->setAttributes($model->getOldAttributes() ?? [], false);
+                continue;
+            }
+            if (!$isNew) {
+                unset($existing[$key][$previousPeriod]);
+            }
+            $existing[$key][$model->son_kontrol_tarihi ?? ''] = $model;
             if ($isNew) {
                 $created++;
             } else {
@@ -555,14 +578,21 @@ public function actionPeriyodikKontrolImport()
         }
 
         $transaction->commit();
-        $message = "Periyodik kontrol import tamamlandı. Yeni: {$created}, güncellenen: {$updated}, atlanan: {$skipped}.";
+        $source = $extension === 'csv' ? 'CSV' : "Son sekme: {$sheetName}";
+        $message = "{$source}. Yeni: {$created}, güncellenen: {$updated}, değişmeyen: {$unchanged}, atlanan: {$skipped}." . $excluded;
         if (!empty($errors)) {
             $message .= ' İlk uyarılar: ' . implode(' ', array_slice($errors, 0, 5));
         }
         Yii::$app->session->setFlash($skipped > 0 ? 'warning' : 'success', $message);
     } catch (\Throwable $e) {
-        $transaction->rollBack();
-        Yii::$app->session->setFlash('error', 'Import sırasında hata oluştu: ' . $e->getMessage());
+        if ($transaction && $transaction->isActive) {
+            $transaction->rollBack();
+        }
+        if (!$e instanceof \DomainException) {
+            Yii::error($e, __METHOD__);
+        }
+        Yii::$app->session->setFlash('error', $e instanceof \DomainException
+            ? $e->getMessage() : 'Aktarım tamamlanamadı. Dosya biçimini ve içeriğini kontrol ediniz.');
     }
 
     return $this->redirect(['periyodik-kontroller']);
@@ -583,49 +613,90 @@ public function actionPeriyodikRaporUpload()
         return $this->redirect(['periyodik-kontroller']);
     }
 
-    $targetDir = Yii::getAlias('@webroot/uploads/periyodik-raporlar');
+    $reportNo = Yii::$app->request->post('rapor_no', '');
+    if (!is_string($reportNo) || (trim($reportNo) !== '' && count($files) !== 1)) {
+        Yii::$app->session->setFlash('error', 'Rapor no belirtildiğinde yalnızca bir PDF seçiniz.');
+        return $this->redirect(['periyodik-kontroller']);
+    }
+    $reportNo = trim($reportNo);
+    $allowRenew = Yii::$app->request->post('rapor_yenile') === '1';
+    $targetDir = Yii::getAlias(\app\helpers\PeriyodikRapor::DIRECTORY);
     if (!is_dir($targetDir) && !mkdir($targetDir, 0775, true) && !is_dir($targetDir)) {
         Yii::$app->session->setFlash('error', 'Rapor klasörü oluşturulamadı.');
         return $this->redirect(['periyodik-kontroller']);
     }
 
     $uploaded = 0;
-    $overwritten = 0;
+    $renewed = 0;
+    $seen = [];
     $skipped = 0;
     $errors = [];
 
     foreach ($files as $file) {
-        $originalName = (string)$file->name;
-        $extension = strtolower((string)$file->extension);
-        if ($extension !== 'pdf') {
+        $originalName = \yii\helpers\Html::encode((string)$file->name);
+        if (!preg_match('/\.pdf\z/i', $file->name)) {
             $skipped++;
-            $errors[] = $originalName . ': PDF değil.';
+            $errors[] = $originalName . ': Geçerli bir PDF alınamadı.';
             continue;
         }
 
-        $baseName = pathinfo($originalName, PATHINFO_FILENAME);
-        if (!preg_match('/^(\d{6}\.\d{4}\.\d+)$/', $baseName, $m)) {
+        $number = $reportNo !== '' ? $reportNo : trim(substr($file->name, 0, -4));
+        $name = \app\helpers\PeriyodikRapor::fileName($number);
+        if ($name === null) {
             $skipped++;
-            $errors[] = $originalName . ': Dosya adı rapor no formatında değil.';
+            $errors[] = $originalName . ': Geçersiz rapor numarası.';
             continue;
         }
 
-        $targetPath = $targetDir . DIRECTORY_SEPARATOR . $m[1] . '.pdf';
-        $exists = is_file($targetPath);
-        if (!$file->saveAs($targetPath)) {
+        $existing = \app\helpers\PeriyodikRapor::exactFile($number);
+        $targetName = $existing ?? $name;
+        $key = DIRECTORY_SEPARATOR === '\\' ? mb_strtolower($targetName, 'UTF-8') : $targetName;
+        if (isset($seen[$key])) {
             $skipped++;
-            $errors[] = $originalName . ': Kaydedilemedi.';
+            $errors[] = $originalName . ': Aynı rapor numarası bu işlemde tekrar gönderildi.';
+            continue;
+        }
+        $seen[$key] = true;
+        if ($file->hasError || !is_uploaded_file($file->tempName) || !\app\helpers\PeriyodikRapor::isPdf($file->tempName)) {
+            $skipped++;
+            $errors[] = $originalName . ': Geçerli bir PDF alınamadı.';
+            continue;
+        }
+        if ($existing !== null && !$allowRenew) {
+            $skipped++;
+            $errors[] = $originalName . ': Bu rapor numarası zaten kayıtlı.';
             continue;
         }
 
-        if ($exists) {
-            $overwritten++;
+        // Yenilemede eski PDF, aynı dizindeki geçici dosya tamamlanana kadar korunur.
+        $targetPath = $targetDir . DIRECTORY_SEPARATOR . $targetName;
+        $writePath = $existing === null ? $targetPath : $targetDir . DIRECTORY_SEPARATOR . bin2hex(random_bytes(16)) . '.tmp';
+        $out = @fopen($writePath, 'xb');
+        if (!$out) {
+            $skipped++;
+            $errors[] = $originalName . ': Dosya mevcut veya oluşturulamadı.';
+            continue;
+        }
+        $in = @fopen($file->tempName, 'rb');
+        $bytes = $in ? @stream_copy_to_stream($in, $out) : false;
+        if ($in) {
+            fclose($in);
+        }
+        if (!fclose($out) || $bytes !== (int)$file->size
+            || ($existing !== null && !@rename($writePath, $targetPath))) {
+            @unlink($writePath);
+            $skipped++;
+            $errors[] = $originalName . ': PDF kaydedilemedi.';
+            continue;
+        }
+        if ($existing !== null) {
+            $renewed++;
         } else {
             $uploaded++;
         }
     }
 
-    $message = "Periyodik rapor yükleme tamamlandı. Yeni: {$uploaded}, değiştirilen: {$overwritten}, atlanan: {$skipped}.";
+    $message = "Periyodik rapor yükleme tamamlandı. Yeni: {$uploaded}, yenilenen: {$renewed}, atlanan: {$skipped}.";
     if (!empty($errors)) {
         $message .= ' İlk uyarılar: ' . implode(' ', array_slice($errors, 0, 5));
     }
@@ -869,16 +940,24 @@ public function actionTopluBakimIsle()
     return $this->redirect(['index']);
 }
 
-private function findPeriyodikHeaderRow(array $rows): ?int
+private function loadPeriyodikImport(string $path, string $extension): \PhpOffice\PhpSpreadsheet\Spreadsheet
 {
-    foreach ($rows as $rowNumber => $row) {
-        $map = $this->buildPeriyodikColumnMap($row);
-        if (!empty($map['ekipman_id']) && !empty($map['cihaz_adi'])) {
-            return (int)$rowNumber;
-        }
+    if ($extension === 'xlsx' && !class_exists(\ZipArchive::class)) {
+        throw new \DomainException('XLSX dosyaları için sunucuda PHP zip eklentisi etkinleştirilmelidir.');
     }
-
-    return null;
+    $reader = IOFactory::createReader(ucfirst($extension));
+    $reader->setReadEmptyCells(false);
+    if ($extension === 'csv') {
+        $reader->setInputEncoding('guess')->setFallbackEncoding('Windows-1254');
+        $reader->setValueBinder(new \PhpOffice\PhpSpreadsheet\Cell\StringValueBinder());
+    } else {
+        $names = $reader->listWorksheetNames($path);
+        if (!$names) {
+            throw new \DomainException('Excel dosyasında sekme bulunamadı.');
+        }
+        $reader->setLoadSheetsOnly(end($names));
+    }
+    return $reader->load($path);
 }
 
 private function findPeriyodikKontrolModel(int $id): PeriyodikKontrol
@@ -904,10 +983,11 @@ private function buildPeriyodikColumnMap(array $headerRow): array
 {
     $aliases = [
         'ekipman_id' => ['ekipman kodu', 'ekipman id', 'kodu', 'kod'],
+        'simkal_kodu' => ['simkal kodu seri no', 'simkal kodu', 'seri no'],
         'cihaz_adi' => ['cihaz adi', 'cihaz adı', 'device name', 'malzemenin tanimi', 'malzemenin tanımı'],
         'rapor_no' => ['rapor no', 'rapor numarasi', 'rapor numarası'],
         'bulundugu_yer' => ['bulundugu yer', 'bulunduğu yer', 'location', 'yer'],
-        'adet' => ['adet', 'pcs'],
+        'adet' => ['adet pcs', 'adet', 'pcs'],
         'kabul_degerleri' => ['kabul degerleri', 'kabul değerleri'],
         'olcum_degerleri' => ['olcum degerleri', 'ölçüm değerleri', 'olcum değerleri'],
         'son_kontrol_tarihi' => ['son kontrol tarihi', 'son kontrol tarih', 'kontrol tarihi', 'kontrol tarih'],
@@ -952,6 +1032,10 @@ private function buildPeriyodikColumnMap(array $headerRow): array
         }
     }
 
+    if (!isset($map['ekipman_id']) && isset($map['simkal_kodu'])) {
+        $map['ekipman_id'] = $map['simkal_kodu'];
+    }
+    unset($map['simkal_kodu']);
     return $map;
 }
 
@@ -967,83 +1051,84 @@ private function normalizePeriyodikImportHeader(string $value): string
     return trim((string)$value);
 }
 
-private function detectCsvDelimiter(string $filePath): string
+private function readPeriyodikImportRow(\PhpOffice\PhpSpreadsheet\Worksheet\Row $row, array $columns): ?array
 {
-    $line = (string)fgets(fopen($filePath, 'rb'));
-    $delimiters = [',' => substr_count($line, ','), ';' => substr_count($line, ';'), "\t" => substr_count($line, "\t")];
-    arsort($delimiters);
-
-    return (string)array_key_first($delimiters);
-}
-
-private function isSpreadsheetRowEmpty(array $row): bool
-{
-    foreach ($row as $value) {
-        if (trim((string)$value) !== '') {
-            return false;
+    $data = [];
+    foreach ($row->getCellIterator('A', null, true) as $column => $cell) {
+        if (!isset($columns[$column])) {
+            continue;
+        }
+        $attribute = $columns[$column];
+        // Diğer sekmeler yüklenmediğinden formülleri tekrar hesaplamak yanlış sonuç verebilir.
+        $value = $cell->isFormula() ? $cell->getOldCalculatedValue() : $cell->getValue();
+        if (($cell->isFormula() && $value === null) || $cell->getDataType() === 'e'
+            || ($cell->isFormula() && is_string($value) && str_starts_with($value, '#'))) {
+            throw new \DomainException("{$column} sütununda Excel hatası veya önbelleksiz formül var. Excel’de hesaplayıp kaydediniz.");
+        }
+        if (in_array($attribute, ['ekipman_id', 'rapor_no'], true) && (is_int($value) || is_float($value))) {
+            $format = $cell->getStyle()->getNumberFormat()->getFormatCode();
+            $value = \PhpOffice\PhpSpreadsheet\Style\NumberFormat::toFormattedString($value, $format);
+        }
+        $value = trim(str_replace("\u{00A0}", ' ', is_bool($value) ? (string)(int)$value : (string)$value));
+        if ($value !== '') {
+            $data[$attribute] = $value;
         }
     }
-
-    return true;
-}
-
-private function getSpreadsheetCellValue(array $row, array $columnMap, string $attribute)
-{
-    if (empty($columnMap[$attribute])) {
+    if (!$data || (!isset($data['ekipman_id']) && ($data['cihaz_adi'] ?? '') === 'HAZIRLAYAN')) {
         return null;
     }
-
-    return $row[$columnMap[$attribute]] ?? null;
+    if (!isset($data['ekipman_id'], $data['cihaz_adi'])) {
+        throw new \DomainException('Ekipman kodu veya cihaz adı boş.');
+    }
+    foreach (['son_kontrol_tarihi', 'gelecek_kontrol_tarihi'] as $attribute) {
+        if (isset($data[$attribute])) {
+            $data[$attribute] = $this->normalizePeriyodikImportDate($data[$attribute]);
+        }
+    }
+    foreach (['periyodik_kontrol_gerektirir', 'periyodik_kontrol_gerektirmez'] as $attribute) {
+        if (isset($data[$attribute])) {
+            $value = $this->normalizePeriyodikImportHeader($data[$attribute]);
+            if (in_array($value, ['1', 'evet', 'e', 'yes', 'true', 'var', 'x'], true)) {
+                $data[$attribute] = 1;
+            } elseif (in_array($value, ['0', 'hayir', 'h', 'no', 'false', 'yok'], true)) {
+                $data[$attribute] = 0;
+            } else {
+                // Açıklamalar (ör. "KULLANIM DIŞI") boolean alana çevrilemez.
+                unset($data[$attribute]);
+            }
+        }
+    }
+    return $data;
 }
 
-private function normalizePeriyodikImportDate($value): ?string
+private function normalizePeriyodikImportDate(string $value): string
 {
-    if ($value === null || trim((string)$value) === '') {
-        return null;
-    }
-
-    if (is_numeric($value)) {
+    if (is_numeric($value) && (float)$value >= 1 && (float)$value < 2958466) {
         return ExcelDate::excelToDateTimeObject((float)$value)->format('Y-m-d');
     }
 
-    $value = trim((string)$value);
-    foreach (['Y-m-d', 'd.m.Y', 'd/m/Y', 'd-m-Y', 'm/d/Y'] as $format) {
-        $date = \DateTime::createFromFormat($format, $value);
-        if ($date && $date->format($format) === $value) {
+    foreach (['Y-m-d', 'd.m.Y', 'd/m/Y', 'd-m-Y', 'm/d/Y', 'Y-m-d H:i:s', 'd.m.Y H:i:s'] as $format) {
+        $date = \DateTimeImmutable::createFromFormat('!' . $format, $value);
+        $errors = \DateTimeImmutable::getLastErrors();
+        if ($date && empty($errors['warning_count']) && empty($errors['error_count']) && (int)$date->format('Y') >= 1000) {
             return $date->format('Y-m-d');
         }
     }
-
-    $timestamp = strtotime($value);
-    return $timestamp === false ? null : date('Y-m-d', $timestamp);
+    throw new \DomainException('Geçersiz kontrol tarihi.');
 }
 
-private function parsePeriyodikImportBoolean(string $value): bool
+private function periyodikImportKey(array $data): string
 {
-    $value = $this->normalizePeriyodikImportHeader($value);
-    return in_array($value, ['1', 'evet', 'e', 'yes', 'true', 'var', 'x'], true);
-}
-
-private function findExistingPeriyodikKontrol(array $data): ?PeriyodikKontrol
-{
-    $ekipmanId = trim((string)($data['ekipman_id'] ?? ''));
-    $raporNo = trim((string)($data['rapor_no'] ?? ''));
-    if ($ekipmanId === '') {
-        return null;
+    $report = trim($data['rapor_no'] ?? '');
+    if ($report !== '') {
+        return serialize([trim($data['ekipman_id']), $report]);
     }
-
-    if ($raporNo !== '') {
-        return PeriyodikKontrol::findOne(['ekipman_id' => $ekipmanId, 'rapor_no' => $raporNo]);
-    }
-
-    return PeriyodikKontrol::find()
-        ->where([
-            'ekipman_id' => $ekipmanId,
-            'cihaz_adi' => trim((string)($data['cihaz_adi'] ?? '')),
-            'son_kontrol_tarihi' => $data['son_kontrol_tarihi'] ?? null,
-            'gelecek_kontrol_tarihi' => $data['gelecek_kontrol_tarihi'] ?? null,
-        ])
-        ->one();
+    return serialize([
+        trim($data['ekipman_id']),
+        trim($data['cihaz_adi']),
+        $data['son_kontrol_tarihi'] ?? null,
+        $data['gelecek_kontrol_tarihi'] ?? null,
+    ]);
 }
 
 private function normalizePlanliPeriyotForBakim(?string $periyot): string
