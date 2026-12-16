@@ -373,7 +373,7 @@ public function actionPeriyodikKontroller()
             'pk.*',
             'is_eski' => new Expression('CASE WHEN ' . $this->latestPeriyodikKontrolCondition('pk') . ' THEN 0 ELSE 1 END'),
         ])
-        ->innerJoin(['e' => Ekipman::tableName()], 'BINARY e.id = BINARY pk.ekipman_id')
+        ->innerJoin(['e' => Ekipman::tableName()], 'e.id = BINARY pk.ekipman_id')
         ->leftJoin(['em' => 'ekipman_meta'], 'em.ekipman_id = e.id')
         ->andWhere($this->activeEkipmanCondition('em'))
         ->orderBy(['pk.gelecek_kontrol_tarihi' => SORT_ASC, 'pk.ekipman_id' => SORT_ASC]);
@@ -436,11 +436,18 @@ public function actionPeriyodikKontroller()
 public function actionRapor($file)
 {
     $path = is_string($file) ? \app\helpers\PeriyodikRapor::path($file) : null;
-    if ($path === null || !\app\helpers\PeriyodikRapor::isPdf($path)) {
+    if ($path === null) {
         throw new NotFoundHttpException('Rapor dosyası bulunamadı.');
     }
 
     Yii::$app->response->headers->set('X-Content-Type-Options', 'nosniff');
+    if (!\app\helpers\PeriyodikRapor::isPdf($path)) {
+        $pdf = \app\helpers\PeriyodikRapor::signedPdfContent($path);
+        if ($pdf === null) {
+            throw new NotFoundHttpException('Geçerli PDF bulunamadı.');
+        }
+        return Yii::$app->response->sendContentAsFile($pdf, $file, ['inline' => true, 'mimeType' => 'application/pdf']);
+    }
     return Yii::$app->response->sendFile($path, $file, ['inline' => true, 'mimeType' => 'application/pdf']);
 }
 
@@ -658,9 +665,15 @@ public function actionPeriyodikRaporUpload()
             continue;
         }
         $seen[$key] = true;
-        if ($file->hasError || !is_uploaded_file($file->tempName) || !\app\helpers\PeriyodikRapor::isPdf($file->tempName)) {
+        if ($file->hasError || !is_uploaded_file($file->tempName)) {
             $skipped++;
-            $errors[] = $originalName . ': Geçerli bir PDF alınamadı.';
+            $errors[] = $originalName . ': Dosya sunucuya tam olarak aktarılamadı.';
+            continue;
+        }
+        if (!\app\helpers\PeriyodikRapor::isPdf($file->tempName)
+            && \app\helpers\PeriyodikRapor::signedPdfContent($file->tempName) === null) {
+            $skipped++;
+            $errors[] = $originalName . ': PDF veya imzalı PDF içeriği okunamadı.';
             continue;
         }
         if ($existing !== null && !$allowRenew) {
@@ -1379,11 +1392,12 @@ private function currentPeriyodikKontrolCondition(string $alias): string
 
 private function activePeriyodikKontrolEkipmanCondition(string $alias): string
 {
+    // BINARY yalnızca dış değerde olmalı; aranan sütuna uygulanırsa indeks kullanılamaz.
     return "EXISTS (
         SELECT 1
         FROM ekipman e_current
         LEFT JOIN ekipman_meta em_current ON em_current.ekipman_id = e_current.id
-        WHERE BINARY e_current.id = BINARY {$alias}.ekipman_id
+        WHERE e_current.id = BINARY {$alias}.ekipman_id
           AND UPPER(COALESCE(NULLIF(em_current.DURUM, ''), 'AKTIF')) = 'AKTIF'
     )";
 }
@@ -1393,7 +1407,7 @@ private function latestPeriyodikKontrolCondition(string $alias): string
     return "NOT (" . $this->obsoleteTopraklamaKontrolCondition($alias) . ") AND NOT EXISTS (
         SELECT 1
         FROM periyodik_kontrol pk_newer
-        WHERE BINARY pk_newer.ekipman_id = BINARY {$alias}.ekipman_id
+        WHERE pk_newer.ekipman_id = BINARY {$alias}.ekipman_id
           AND COALESCE(pk_newer.cihaz_adi, '') = COALESCE({$alias}.cihaz_adi, '')
           AND (
               (pk_newer.gelecek_kontrol_tarihi IS NOT NULL AND ({$alias}.gelecek_kontrol_tarihi IS NULL OR pk_newer.gelecek_kontrol_tarihi > {$alias}.gelecek_kontrol_tarihi))
@@ -1417,7 +1431,7 @@ private function obsoleteTopraklamaKontrolCondition(string $alias): string
         AND EXISTS (
             SELECT 1
             FROM periyodik_kontrol pk_panel_newer
-            WHERE BINARY pk_panel_newer.ekipman_id = BINARY {$alias}.ekipman_id
+            WHERE pk_panel_newer.ekipman_id = BINARY {$alias}.ekipman_id
               AND pk_panel_newer.id <> {$alias}.id
               AND pk_panel_newer.cihaz_adi NOT LIKE '%TOPRAKLAMA%'
               AND pk_panel_newer.son_kontrol_tarihi IS NOT NULL

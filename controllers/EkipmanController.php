@@ -2114,7 +2114,7 @@ public function actionSog5Tuketim()
         return "NOT (" . $this->obsoleteTopraklamaKontrolCondition($alias) . ") AND NOT EXISTS (
             SELECT 1
             FROM periyodik_kontrol pk_newer
-            WHERE BINARY pk_newer.ekipman_id = BINARY {$alias}.ekipman_id
+             WHERE pk_newer.ekipman_id = BINARY {$alias}.ekipman_id
               AND COALESCE(pk_newer.cihaz_adi, '') = COALESCE({$alias}.cihaz_adi, '')
               AND (
                   (pk_newer.gelecek_kontrol_tarihi IS NOT NULL AND ({$alias}.gelecek_kontrol_tarihi IS NULL OR pk_newer.gelecek_kontrol_tarihi > {$alias}.gelecek_kontrol_tarihi))
@@ -2138,7 +2138,7 @@ public function actionSog5Tuketim()
             AND EXISTS (
                 SELECT 1
                 FROM periyodik_kontrol pk_panel_newer
-                WHERE BINARY pk_panel_newer.ekipman_id = BINARY {$alias}.ekipman_id
+                 WHERE pk_panel_newer.ekipman_id = BINARY {$alias}.ekipman_id
                   AND pk_panel_newer.id <> {$alias}.id
                   AND pk_panel_newer.cihaz_adi NOT LIKE '%TOPRAKLAMA%'
                   AND pk_panel_newer.son_kontrol_tarihi IS NOT NULL
