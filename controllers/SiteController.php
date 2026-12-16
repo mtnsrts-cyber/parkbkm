@@ -23,15 +23,6 @@ use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
 class SiteController extends Controller
 {
-    public function beforeAction($action)
-    {
-        if ($action->id === 'periyodik-rapor-upload') {
-            $this->enableCsrfValidation = false;
-        }
-
-        return parent::beforeAction($action);
-    }
-
     public function behaviors()
     {
         return [
@@ -433,6 +424,8 @@ public function actionPeriyodikKontroller()
     $dataProvider->sort = false;
 
     return $this->render('periyodik-kontroller', [
+        'pdfPostMaxBytes' => $this->phpSizeToBytes(ini_get('post_max_size')),
+        'pdfFileMaxBytes' => $this->phpSizeToBytes(ini_get('upload_max_filesize')),
         'dataProvider' => $dataProvider,
         'searchTerm' => $searchTerm,
         'quickFilter' => $quickFilter,
@@ -598,32 +591,40 @@ public function actionPeriyodikKontrolImport()
     return $this->redirect(['periyodik-kontroller']);
 }
 
+private function raporUploadError(string $message)
+{
+    if (Yii::$app->request->isAjax) {
+        return $this->asJson(['error' => $message]);
+    }
+    Yii::$app->session->setFlash('error', $message);
+    return $this->redirect(['periyodik-kontroller']);
+}
+
 public function actionPeriyodikRaporUpload()
 {
     $contentLength = (int)(Yii::$app->request->headers->get('Content-Length') ?: 0);
     $postMaxSize = $this->phpSizeToBytes((string)ini_get('post_max_size'));
     if ($postMaxSize > 0 && $contentLength > $postMaxSize) {
-        Yii::$app->session->setFlash('error', 'Yüklenen dosyaların toplam boyutu sunucu limitini aşıyor. Limit: ' . ini_get('post_max_size') . '. Daha az dosya seçerek tekrar deneyin.');
-        return $this->redirect(['periyodik-kontroller']);
+        return $this->raporUploadError('Dosya grubu sunucu boyut sınırını aşıyor.');
     }
 
     $files = UploadedFile::getInstancesByName('periyodik_raporlar');
     if (empty($files)) {
-        Yii::$app->session->setFlash('error', 'Dosya alınamadı. Sunucu limitlerini kontrol edin: post_max_size=' . ini_get('post_max_size') . ', upload_max_filesize=' . ini_get('upload_max_filesize') . ', max_file_uploads=' . ini_get('max_file_uploads') . '.');
-        return $this->redirect(['periyodik-kontroller']);
+        return $this->raporUploadError('Dosya alınamadı. Sunucu yükleme sınırlarını kontrol edin.');
+    }
+    if (Yii::$app->request->isAjax && count($files) !== (int)Yii::$app->request->post('batch_count')) {
+        return $this->raporUploadError('Grup eksik alındı. Bu grup kaydedilmedi.');
     }
 
     $reportNo = Yii::$app->request->post('rapor_no', '');
     if (!is_string($reportNo) || (trim($reportNo) !== '' && count($files) !== 1)) {
-        Yii::$app->session->setFlash('error', 'Rapor no belirtildiğinde yalnızca bir PDF seçiniz.');
-        return $this->redirect(['periyodik-kontroller']);
+        return $this->raporUploadError('Rapor no belirtildiğinde yalnızca bir PDF seçiniz.');
     }
     $reportNo = trim($reportNo);
     $allowRenew = Yii::$app->request->post('rapor_yenile') === '1';
     $targetDir = Yii::getAlias(\app\helpers\PeriyodikRapor::DIRECTORY);
     if (!is_dir($targetDir) && !mkdir($targetDir, 0775, true) && !is_dir($targetDir)) {
-        Yii::$app->session->setFlash('error', 'Rapor klasörü oluşturulamadı.');
-        return $this->redirect(['periyodik-kontroller']);
+        return $this->raporUploadError('Rapor klasörü oluşturulamadı.');
     }
 
     $uploaded = 0;
@@ -633,7 +634,7 @@ public function actionPeriyodikRaporUpload()
     $errors = [];
 
     foreach ($files as $file) {
-        $originalName = \yii\helpers\Html::encode((string)$file->name);
+        $originalName = (string)$file->name;
         if (!preg_match('/\.pdf\z/i', $file->name)) {
             $skipped++;
             $errors[] = $originalName . ': Geçerli bir PDF alınamadı.';
@@ -696,6 +697,10 @@ public function actionPeriyodikRaporUpload()
         }
     }
 
+    if (Yii::$app->request->isAjax) {
+        return $this->asJson(compact('uploaded', 'renewed', 'skipped', 'errors'));
+    }
+    $errors = array_map([\yii\helpers\Html::class, 'encode'], $errors);
     $message = "Periyodik rapor yükleme tamamlandı. Yeni: {$uploaded}, yenilenen: {$renewed}, atlanan: {$skipped}.";
     if (!empty($errors)) {
         $message .= ' İlk uyarılar: ' . implode(' ', array_slice($errors, 0, 5));

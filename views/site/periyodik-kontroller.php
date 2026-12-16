@@ -14,8 +14,9 @@ $this->title = 'Periyodik Kontroller Listesi';
 $this->params['breadcrumbs'][] = $this->title;
 $isAdmin = !Yii::$app->user->isGuest && Yii::$app->user->identity->role === 'admin';
 $scope = $scope ?? 'active';
-$pdfPostMaxBytes = min((int)ini_get('post_max_size') * 1024 * 1024, PHP_INT_MAX);
-$pdfMaxFiles = (int)ini_get('max_file_uploads');
+if ($isAdmin) {
+    $this->registerJsFile('@web/js/periyodik-rapor.js', ['appendTimestamp' => true]);
+}
 $renderRaporLink = static function ($model): string {
     $raporNo = trim((string)$model->rapor_no);
     if ($raporNo === '') {
@@ -175,7 +176,11 @@ $renderKalanSure = static function ($model): string {
 
                 <hr class="border-secondary my-3">
 
-                <?= Html::beginForm(['site/periyodik-rapor-upload'], 'post', ['enctype' => 'multipart/form-data', 'data-pjax' => 0, 'class' => 'row g-2 align-items-end']) ?>
+                <?= Html::beginForm(['site/periyodik-rapor-upload'], 'post', [
+                    'id' => 'rapor-upload', 'enctype' => 'multipart/form-data', 'data-pjax' => 0,
+                    'class' => 'row g-2 align-items-end', 'data-post-limit' => $pdfPostMaxBytes,
+                    'data-file-limit' => $pdfFileMaxBytes, 'data-count-limit' => (int)ini_get('max_file_uploads'),
+                ]) ?>
                     <div class="col-md-6">
                         <label class="form-label mb-1" for="periyodik_raporlar">Periyodik raporlar (PDF)</label>
                         <input type="file" id="periyodik_raporlar" name="periyodik_raporlar[]" class="form-control" accept=".pdf,application/pdf" multiple required>
@@ -197,10 +202,17 @@ $renderKalanSure = static function ($model): string {
                         Toplu yüklemede her dosyanın adı rapor numarası olmalı. Örnek: <code>R.ALT.26.0326.pdf</code>.
                         Tek PDF için dosya adını değiştirmeden listedeki rapor numarasını girebilirsiniz.
                         Varsayılan olarak mevcut PDF’ler korunur.<br>
-                        Sunucu limiti: toplam <code><?= Html::encode((string)ini_get('post_max_size')) ?></code>, tek dosya <code><?= Html::encode((string)ini_get('upload_max_filesize')) ?></code>, en fazla <code><?= Html::encode((string)ini_get('max_file_uploads')) ?></code> dosya.
+                        Tüm PDF’leri bir defada seçin. Dosyalar sunucu sınırlarına göre otomatik gruplar halinde yüklenir.
                     </div>
-                    <div class="col-12 small text-warning" id="periyodik-rapor-upload-warning" style="display:none;"></div>
-                    <div class="col-12 small text-muted" id="periyodik-rapor-upload-summary"></div>
+                    <div class="col-12 small">
+                        <progress hidden class="w-100" aria-label="PDF yükleme ilerlemesi"></progress>
+                        <div role="status" class="mt-1"></div>
+                        <details hidden class="text-warning mt-1">
+                            <summary>Atlanan dosyalar ve nedenleri</summary>
+                            <div class="overflow-auto" style="max-height: 15rem; white-space: pre-wrap"></div>
+                        </details>
+                        <a href="" hidden class="btn btn-sm btn-outline-light mt-2">Rapor listesini yenile</a>
+                    </div>
                 <?= Html::endForm() ?>
             </div>
         </div>
@@ -361,34 +373,6 @@ $renderKalanSure = static function ($model): string {
 
 <script>
 (function () {
-    var raporInput = document.getElementById('periyodik_raporlar');
-    var raporWarning = document.getElementById('periyodik-rapor-upload-warning');
-    var raporSummary = document.getElementById('periyodik-rapor-upload-summary');
-    var maxFiles = <?= (int)$pdfMaxFiles ?>;
-    var postMaxBytes = <?= (int)$pdfPostMaxBytes ?>;
-    if (raporInput && raporWarning && raporSummary) {
-        raporInput.addEventListener('change', function () {
-            var files = Array.prototype.slice.call(this.files || []);
-            var raporNo = document.getElementById('periyodik_rapor_no');
-            raporNo.disabled = files.length > 1;
-            var total = files.reduce(function (sum, file) { return sum + file.size; }, 0);
-            var totalMb = total / 1024 / 1024;
-            var postMaxMb = postMaxBytes / 1024 / 1024;
-            var warnings = [];
-
-            raporSummary.textContent = files.length ? files.length + ' dosya seçildi, toplam yaklaşık ' + totalMb.toFixed(1) + ' MB.' : '';
-            if (maxFiles > 0 && files.length > maxFiles) {
-                warnings.push('Seçilen dosya adedi sunucu limitini aşıyor. Limit: ' + maxFiles + ' dosya.');
-            }
-            if (postMaxBytes > 0 && total > postMaxBytes) {
-                warnings.push('Seçilen dosyaların toplam boyutu sunucu limitini aşıyor. Limit: ' + postMaxMb.toFixed(0) + ' MB.');
-            }
-
-            raporWarning.style.display = warnings.length ? 'block' : 'none';
-            raporWarning.textContent = warnings.join(' ');
-        });
-    }
-
     var input = document.getElementById('periyodik-live-search');
     if (!input) return;
     var scope = <?= json_encode($scope) ?>;
